@@ -17,6 +17,7 @@ interface DataStatCardProps {
   trendData?: number[];
   accentColor?: string;
   delay?: number;
+  loading?: boolean;
 }
 
 export default function DataStatCard({
@@ -30,8 +31,9 @@ export default function DataStatCard({
   trendData,
   accentColor = '#00D4AA',
   delay = 0,
+  loading = false,
 }: DataStatCardProps) {
-  const displayValue = useCountUp(value, { decimals, duration: 1400 });
+  const displayValue = useCountUp(loading ? 0 : value, { decimals, duration: 1400 });
   const isPositive = (trend ?? 0) >= 0;
 
   const chartData = trendData?.map((v, i) => ({ i, v })) ?? [];
@@ -47,12 +49,18 @@ export default function DataStatCard({
           <div className="flex-1">
             <p className="text-[13px] text-white/50 font-medium">{title}</p>
             <div className="mt-2 flex items-baseline gap-1">
-              <span className="text-3xl font-bold text-white font-mono tracking-tight">
-                {displayValue.toLocaleString()}
-              </span>
-              {unit && <span className="text-sm text-white/40">{unit}</span>}
+              {loading ? (
+                <div className="w-24 h-9 rounded-md bg-white/5 animate-pulse" />
+              ) : (
+                <>
+                  <span className="text-3xl font-bold text-white font-mono tracking-tight">
+                    {displayValue.toLocaleString()}
+                  </span>
+                  {unit && <span className="text-sm text-white/40">{unit}</span>}
+                </>
+              )}
             </div>
-            {typeof trend === 'number' && (
+            {!loading && typeof trend === 'number' && (
               <div className="mt-2 flex items-center gap-1.5">
                 <div
                   className={cn(
@@ -72,6 +80,7 @@ export default function DataStatCard({
                 <span className="text-[11px] text-white/35">较上周期</span>
               </div>
             )}
+            {loading && <div className="mt-3 w-16 h-4 rounded-md bg-white/5 animate-pulse" />}
           </div>
           <div className="flex flex-col items-end gap-3">
             <div
@@ -81,9 +90,9 @@ export default function DataStatCard({
               )}
               style={{ color: accentColor }}
             >
-              {icon}
+              {loading ? <div className="w-5 h-5 rounded-full bg-white/10 animate-pulse" /> : icon}
             </div>
-            {chartData.length >= 2 && (
+            {!loading && chartData.length >= 2 && (
               <div className="w-24 h-10 -mr-1">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={chartData}>

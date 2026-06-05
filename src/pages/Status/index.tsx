@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   FileText,
@@ -14,8 +14,9 @@ import {
 import GradientCard from '@/components/ui/GradientCard';
 import ProgressRing from '@/components/ui/ProgressRing';
 import TagChip from '@/components/ui/TagChip';
+import { useToastStore } from '@/stores/toastStore';
 import { cn } from '@/lib/utils';
-import { statusChanges } from '@/data/statusChanges';
+import { getMyStatusChanges, getPendingApprovals, createStatusChange, type StatusChangeRequest } from '@/api/status';
 
 type TabType = 'my' | 'apply' | 'approve';
 
@@ -59,8 +60,8 @@ const getStageLabel = (status: string) => {
   }
 };
 
-function StatusCard({ item, index }: { item: typeof statusChanges[number]; index: number }) {
-  const displayStages = item.steps.filter((s) => s.role !== 'student');
+function StatusCard({ item, index }: { item: StatusChangeRequest; index: number }) {
+  const displayStages = item.approvals;
 
   return (
     <motion.div
@@ -75,25 +76,25 @@ function StatusCard({ item, index }: { item: typeof statusChanges[number]; index
               <span className="text-lg font-semibold text-white">{item.studentName}</span>
               <TagChip
                 variant={
-                  item.type === 'major_change'
+                  item.type === 'transfer_major'
                     ? 'info'
-                    : item.type === 'suspend'
+                    : item.type === 'suspension'
                       ? 'warning'
                       : 'success'
                 }
               >
-                {item.typeName}
+                {item.typeLabel}
               </TagChip>
             </div>
             <div className="flex items-center gap-2 text-sm text-white/50">
               <Clock className="w-3.5 h-3.5" />
-              <span>申请日期：{item.applyDate}</span>
+              <span>申请日期：{new Date(item.createdAt).toLocaleDateString()}</span>
             </div>
           </div>
           <div className="text-right">
             <div className="text-xs text-white/40 mb-1">当前进度</div>
             <div className="text-brand-cyan font-semibold">
-              {item.currentStep}/{item.steps.length}
+              {item.currentStageLabel}
             </div>
           </div>
         </div>
@@ -106,14 +107,14 @@ function StatusCard({ item, index }: { item: typeof statusChanges[number]; index
               const hoursLeft = Math.max(0, 48 - idx * 12);
               const progress = (hoursLeft / 48) * 100;
               return (
-                <div key={stage.role} className="flex flex-col items-center relative z-10">
+                <div key={stage.id} className="flex flex-col items-center relative z-10">
                   <div className="relative">
                     <div
                       className={cn(
                         'w-11 h-11 rounded-full flex items-center justify-center border-2',
                         stage.status === 'approved'
                           ? 'bg-brand-green/20 border-brand-green'
-                          : stage.status === 'overdue'
+                          : stage.status === 'overridden'
                             ? 'bg-brand-orange/20 border-brand-orange'
                             : 'bg-white/5 border-white/20'
                       )}
@@ -126,13 +127,13 @@ function StatusCard({ item, index }: { item: typeof statusChanges[number]; index
                         value={progress}
                         size={24}
                         strokeWidth={3}
-                        color={stage.status === 'overdue' ? '#FF5A5F' : color}
+                        color={stage.status === 'overridden' ? '#FF5A5F' : color}
                         showLabel={false}
                       />
                     </div>
                   </div>
                   <div className="mt-2 text-xs font-medium text-white/80">
-                    {approvalStages[idx]?.label}
+                    {stage.stageLabel ?? approvalStages[idx]?.label}
                   </div>
                   <div className="mt-0.5 text-[10px]" style={{ color }}>
                     {getStageLabel(stage.status)}
@@ -145,7 +146,7 @@ function StatusCard({ item, index }: { item: typeof statusChanges[number]; index
             })}
           </div>
           <div className="absolute top-5 left-0 right-0 flex items-center justify-between px-11 z-0">
-            {[0, 1].map((idx) => {
+            {displayStages.slice(0, -1).map((_, idx) => {
               const completed = displayStages[idx + 1]?.status === 'approved';
               return (
                 <div
@@ -172,6 +173,50 @@ export default function StatusPage() {
     type: '',
     reason: '',
   });
+  const [myChanges, setMyChanges] = useState<StatusChangeRequest[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<StatusChangeRequest[]>([]);
+  const [loading, setLoading] = useState({ my: true, approve: true });
+  const [submitting, setSubmitting] = useState(false);
+  const { showToast } = useToastStore();
+
+  useEffect(() => {
+    if (activeTab === 'my') {
+      getMyStatusChanges()
+        .then((data) => setMyChanges(data))
+        .finally(() => setLoading((l) => ({ ...l, my: false })));
+    }
+    if (activeTab === 'approve') {
+      getPendingApprovals()
+        .then((data) => setPendingApprovals(data))
+        .finally(() => setLoading((l) => ({ ...l, approve: false })));
+    }
+  }, [activeTab]);
+
+  const handleSubmit = async () => {
+    if (!formData.type) {
+      showToast('warning', '请选择异动类型');
+      return;
+    }
+    if (!formData.reason.trim()) {
+      showToast('warning', '请填写申请原因');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const type = formData.type as 'transfer_major' | 'suspension' | 'reinstatement';
+      await createStatusChange({ type, reason: formData.reason.trim() });
+      showToast('success', '申请已提交');
+      setFormData({ type: '', reason: '' });
+      setActiveTab('my');
+      const data = await getMyStatusChanges();
+      setMyChanges(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '提交失败';
+      showToast('error', msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="relative z-10">
@@ -209,9 +254,20 @@ export default function StatusPage() {
 
       {activeTab === 'my' && (
         <div className="space-y-4">
-          {statusChanges.map((item, idx) => (
-            <StatusCard key={item.id} item={item} index={idx} />
-          ))}
+          {loading.my ? (
+            <div className="flex items-center justify-center py-16">
+              <div className="w-8 h-8 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+            </div>
+          ) : myChanges.length === 0 ? (
+            <div className="glass-card p-16 text-center">
+              <FileText className="w-16 h-16 text-white/20 mx-auto mb-4" />
+              <p className="text-white/50">暂无申请记录</p>
+            </div>
+          ) : (
+            myChanges.map((item, idx) => (
+              <StatusCard key={item.id} item={item} index={idx} />
+            ))
+          )}
         </div>
       )}
 
@@ -271,11 +327,11 @@ export default function StatusPage() {
               </div>
 
               <div className="flex gap-3 pt-2">
-                <button className="btn-primary flex items-center gap-2">
+                <button onClick={handleSubmit} disabled={submitting} className="btn-primary flex items-center gap-2">
                   <Send className="w-4 h-4" />
-                  提交申请
+                  {submitting ? '提交中...' : '提交申请'}
                 </button>
-                <button className="btn-ghost flex items-center gap-2">
+                <button onClick={() => setFormData({ type: '', reason: '' })} className="btn-ghost flex items-center gap-2">
                   <RefreshCw className="w-4 h-4" />
                   重置
                 </button>
@@ -291,12 +347,24 @@ export default function StatusPage() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5 }}
         >
-          <GradientCard className="p-6">
-            <div className="text-center py-12">
-              <UserCheck className="w-16 h-16 text-white/20 mx-auto mb-4" />
-              <p className="text-white/50">暂无待审批的申请</p>
+          {loading.approve ? (
+            <div className="flex items-center justify-center py-16">
+              <div className="w-8 h-8 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
             </div>
-          </GradientCard>
+          ) : pendingApprovals.length === 0 ? (
+            <GradientCard className="p-6">
+              <div className="text-center py-12">
+                <UserCheck className="w-16 h-16 text-white/20 mx-auto mb-4" />
+                <p className="text-white/50">暂无待审批的申请</p>
+              </div>
+            </GradientCard>
+          ) : (
+            <div className="space-y-4">
+              {pendingApprovals.map((item, idx) => (
+                <StatusCard key={item.id} item={item} index={idx} />
+              ))}
+            </div>
+          )}
         </motion.div>
       )}
     </div>

@@ -9,6 +9,7 @@ interface WarningStore {
     warning: Omit<WarningItem, 'id' | 'createdAt' | 'isRead'>
   ) => void;
   markAsRead: (warningId: string) => void;
+  setWarnings: (warnings: WarningItem[]) => void;
 }
 
 export const useWarningStore = create<WarningStore>()(
@@ -32,6 +33,9 @@ export const useWarningStore = create<WarningStore>()(
             w.id === warningId ? { ...w, isRead: true } : w
           ),
         }));
+      },
+      setWarnings: (warnings) => {
+        set({ warnings });
       },
     }),
     {

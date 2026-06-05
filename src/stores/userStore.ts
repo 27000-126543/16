@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { User, UserRole, Permission } from '../types';
-import { users } from '../data/users';
+import { login as apiLogin, getMe as apiGetMe } from '../api/auth';
 
 const rolePermissions: Record<UserRole, Permission[]> = {
   student: ['courses', 'status', 'grades', 'scholarship', 'dormitory', 'attendance', 'profile'],
@@ -13,38 +13,53 @@ const rolePermissions: Record<UserRole, Permission[]> = {
 
 interface UserStore {
   user: User | null;
+  token: string | null;
   isAuthenticated: boolean;
-  login: (role?: UserRole) => void;
+  login: (params: { name: string; password: string; role?: UserRole }) => Promise<void>;
   logout: () => void;
-  switchRole: (role: UserRole) => void;
+  refreshUser: () => Promise<void>;
   hasPermission: (permission: Permission) => boolean;
+  switchRole: (role: UserRole) => void;
 }
-
-const findUserByRole = (role: UserRole): User => {
-  return users.find((u) => u.role === role) ?? users[0];
-};
 
 export const useUserStore = create<UserStore>()(
   persist(
     (set, get) => ({
-      user: findUserByRole('student'),
-      isAuthenticated: true,
-      login: (role) => {
-        const targetRole = role ?? 'student';
-        const user = findUserByRole(targetRole);
-        set({ user, isAuthenticated: true });
+      user: null,
+      token: null,
+      isAuthenticated: false,
+      login: async (params) => {
+        const result = await apiLogin(params);
+        set({
+          user: result.user,
+          token: result.token,
+          isAuthenticated: true,
+        });
       },
       logout: () => {
-        set({ user: null, isAuthenticated: false });
+        set({ user: null, token: null, isAuthenticated: false });
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login';
+        }
       },
-      switchRole: (role) => {
-        const user = findUserByRole(role);
-        set({ user });
+      refreshUser: async () => {
+        try {
+          const user = await apiGetMe();
+          set({ user });
+        } catch (err) {
+          set({ user: null, token: null, isAuthenticated: false });
+        }
       },
       hasPermission: (permission) => {
         const user = get().user;
         if (!user) return false;
         return rolePermissions[user.role]?.includes(permission) ?? false;
+      },
+      switchRole: (role) => {
+        const user = get().user;
+        if (user) {
+          set({ user: { ...user, role } });
+        }
       },
     }),
     {

@@ -19,6 +19,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useUserStore } from '@/stores/userStore';
+import { useToastStore } from '@/stores/toastStore';
 import type { UserRole } from '@/types';
 import { cn } from '@/lib/utils';
 
@@ -27,12 +28,13 @@ const roleOptions: Array<{
   name: string;
   icon: React.ComponentType<{ className?: string }>;
   desc: string;
+  defaultAccount: string;
 }> = [
-  { role: 'student', name: '学生', icon: GraduationCap, desc: '课程、成绩、学籍' },
-  { role: 'counselor', name: '辅导员', icon: UserCheck, desc: '班级管理、考勤' },
-  { role: 'department', name: '院系教务', icon: Building2, desc: '院系教学管理' },
-  { role: 'academic', name: '教务处', icon: ClipboardList, desc: '全校教务统筹' },
-  { role: 'leader', name: '校领导', icon: Crown, desc: '全局数据决策' },
+  { role: 'student', name: '学生', icon: GraduationCap, desc: '课程、成绩、学籍', defaultAccount: '张小明' },
+  { role: 'counselor', name: '辅导员', icon: UserCheck, desc: '班级管理、考勤', defaultAccount: '李辅导员' },
+  { role: 'department', name: '院系教务', icon: Building2, desc: '院系教学管理', defaultAccount: '王教务' },
+  { role: 'academic', name: '教务处', icon: ClipboardList, desc: '全校教务统筹', defaultAccount: '赵主任' },
+  { role: 'leader', name: '校领导', icon: Crown, desc: '全局数据决策', defaultAccount: '钱校长' },
 ];
 
 const coreFeatures = [
@@ -47,22 +49,45 @@ const coreFeatures = [
 export default function Login() {
   const navigate = useNavigate();
   const login = useUserStore((s) => s.login);
+  const { showToast } = useToastStore();
 
   const [selectedRole, setSelectedRole] = useState<UserRole | null>(null);
   const [account, setAccount] = useState('');
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState('123456');
   const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const handleLogin = () => {
+  const handleRoleSelect = (role: UserRole) => {
+    setSelectedRole(role);
+    const opt = roleOptions.find((o) => o.role === role);
+    if (opt) {
+      setAccount(opt.defaultAccount);
+      setPassword('123456');
+    }
+  };
+
+  const handleLogin = async () => {
     if (!selectedRole) return;
+    if (!account.trim()) {
+      showToast('error', '请输入账号');
+      return;
+    }
+    if (!password) {
+      showToast('error', '请输入密码');
+      return;
+    }
     setLoading(true);
-    setTimeout(() => {
-      login(selectedRole);
-      setLoading(false);
+    try {
+      await login({ name: account.trim(), password, role: selectedRole });
+      showToast('success', '登录成功');
       navigate(selectedRole === 'student' ? '/courses' : '/dashboard');
-    }, 600);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '登录失败';
+      showToast('error', msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -185,7 +210,7 @@ export default function Login() {
                     animate={{ opacity: 1, scale: 1 }}
                     transition={{ duration: 0.35, delay: 0.45 + i * 0.06 }}
                     whileTap={{ scale: 0.96 }}
-                    onClick={() => setSelectedRole(opt.role)}
+                    onClick={() => handleRoleSelect(opt.role)}
                     className={cn(
                       'relative group p-3 rounded-xl border transition-all duration-300 flex flex-col items-center gap-1.5 text-left',
                       active

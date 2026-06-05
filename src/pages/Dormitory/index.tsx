@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Home,
@@ -21,8 +21,17 @@ import {
 import GradientCard from '@/components/ui/GradientCard';
 import ProgressRing from '@/components/ui/ProgressRing';
 import TagChip from '@/components/ui/TagChip';
+import { useToastStore } from '@/stores/toastStore';
 import { cn } from '@/lib/utils';
-import { dormitory } from '@/data/dormitory';
+import {
+  getMyDormitory,
+  smartMatch,
+  createChangeRequest,
+  getChangeRequests,
+  type MyDormitoryResponse,
+  type Roommate,
+  type DormChangeRequest,
+} from '@/api/dormitory';
 
 const sleepScheduleData = [
   { time: '22:00', label: '早睡', value: 15 },
@@ -31,11 +40,18 @@ const sleepScheduleData = [
   { time: '01:00', label: '', value: 10 },
 ];
 
+function formatBedTime(ts: number): string {
+  const d = new Date(ts);
+  const h = d.getHours();
+  const m = d.getMinutes().toString().padStart(2, '0');
+  return `${h}:${m}`;
+}
+
 function RoommateCard({
   roommate,
   index,
 }: {
-  roommate: (typeof dormitory.roommates)[number];
+  roommate: Roommate;
   index: number;
 }) {
   return (
@@ -48,9 +64,9 @@ function RoommateCard({
         <div className="flex items-start gap-4">
           <div className="relative">
             <img
-              src={roommate.avatar}
+              src={roommate.avatar ?? ''}
               alt={roommate.name}
-              className="w-16 h-16 rounded-xl border-2 border-white/10 bg-white/5"
+              className="w-16 h-16 rounded-xl border-2 border-white/10 bg-white/5 object-cover"
             />
             <div className="absolute -bottom-1 -right-1">
               <ProgressRing
@@ -67,7 +83,7 @@ function RoommateCard({
               <div>
                 <h3 className="text-white font-semibold">{roommate.name}</h3>
                 <p className="text-xs text-white/40">
-                  {roommate.major} · {roommate.grade}
+                  {roommate.major ?? ''} · {roommate.grade ?? ''}
                 </p>
               </div>
               <div className="text-right">
@@ -86,7 +102,7 @@ function RoommateCard({
             性格标签
           </div>
           <div className="flex flex-wrap gap-1.5 mb-4">
-            {roommate.habits?.slice(0, 5).map((h) => (
+            {roommate.personalityTags.slice(0, 5).map((h) => (
               <span
                 key={h}
                 className="chip bg-brand-cyan/10 text-brand-cyan/80 border border-brand-cyan/20"
@@ -118,7 +134,7 @@ function RoommateCard({
               <Sun className="w-3 h-3" /> 早起型
             </span>
             <span className="text-[10px] text-white/30 flex items-center gap-1">
-              <Moon className="w-3 h-3" /> 晚睡型
+              <Moon className="w-3 h-3" /> {formatBedTime(roommate.sleepSchedule.bedTime)} 就寝
             </span>
           </div>
         </div>
@@ -133,8 +149,71 @@ export default function DormitoryPage() {
     targetRoom: '',
     roommatesApproved: {} as Record<string, boolean>,
   });
+  const [dorm, setDorm] = useState<MyDormitoryResponse | null>(null);
+  const [requests, setRequests] = useState<DormChangeRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [matching, setMatching] = useState(false);
+  const { showToast } = useToastStore();
+
+  useEffect(() => {
+    Promise.all([getMyDormitory(), getChangeRequests().catch(() => [])])
+      .then(([d, r]) => {
+        setDorm(d);
+        setRequests(r);
+      })
+      .finally(() => setLoading(false));
+  }, []);
 
   const allApproved = Object.values(formData.roommatesApproved).filter(Boolean).length;
+  const roommates = dorm?.roommates ?? [];
+
+  const handleSubmit = async () => {
+    if (!formData.reason.trim()) {
+      showToast('warning', '请填写申请原因');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const params: { reason: string; targetRoomId?: string } = {
+        reason: formData.reason.trim(),
+      };
+      if (formData.targetRoom.trim()) params.targetRoomId = formData.targetRoom.trim();
+      await createChangeRequest(params);
+      showToast('success', '申请已提交');
+      setFormData({ reason: '', targetRoom: '', roommatesApproved: {} });
+      const updated = await getChangeRequests().catch(() => []);
+      setRequests(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '提交失败';
+      showToast('error', msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSmartMatch = async () => {
+    setMatching(true);
+    try {
+      const res = await smartMatch();
+      showToast('success', res.message || '匹配完成');
+      const data = await getMyDormitory();
+      setDorm(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '匹配失败';
+      showToast('error', msg);
+    } finally {
+      setMatching(false);
+    }
+  };
+
+  if (loading || !dorm) {
+    return (
+      <div className="relative z-10 flex items-center justify-center py-32">
+        <div className="w-10 h-10 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="relative z-10">
@@ -160,47 +239,59 @@ export default function DormitoryPage() {
               <div>
                 <h2 className="text-lg font-semibold text-white flex items-center gap-2">
                   <Home className="w-5 h-5 text-brand-cyan" />
-                  {dormitory.building}
+                  {dorm.dormitory.building}
                 </h2>
                 <div className="mt-2 flex items-center gap-4 text-sm">
                   <div className="flex items-center gap-1.5 text-white/60">
                     <MapPin className="w-4 h-4" />
-                    房间 {dormitory.roomNumber}
+                    房间 {dorm.dormitory.roomNumber}
                   </div>
                   <div className="flex items-center gap-1.5 text-white/60">
                     <Layers className="w-4 h-4" />
-                    {dormitory.floor} 楼
+                    {dorm.dormitory.floor} 楼
                   </div>
                   <div className="flex items-center gap-1.5 text-white/60">
                     <Bed className="w-4 h-4" />
-                    {dormitory.currentResidents}/{dormitory.capacity} 人
+                    {dorm.dormitory.currentOccupants}/{dorm.dormitory.capacity} 人
                   </div>
                 </div>
               </div>
               <div className="text-right">
                 <div className="text-xs text-white/40 mb-1">整体匹配度</div>
                 <div className="text-2xl font-bold gradient-text font-mono">
-                  {dormitory.overallMatchScore}%
+                  {dorm.overallMatchScore ?? dorm.dormitory.overallMatchScore}%
                 </div>
               </div>
             </div>
 
             <div className="divider-glow my-4" />
 
-            <div>
-              <div className="text-sm font-medium text-white/70 mb-3 flex items-center gap-2">
-                <Heart className="w-4 h-4 text-brand-red" />
-                房间设施
+            <div className="flex items-center gap-3 flex-wrap">
+              <div>
+                <div className="text-sm font-medium text-white/70 mb-3 flex items-center gap-2">
+                  <Heart className="w-4 h-4 text-brand-red" />
+                  房间设施
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {dorm.dormitory.facilities.map((f) => (
+                    <span
+                      key={f}
+                      className="chip bg-white/5 text-white/70 border border-white/10"
+                    >
+                      {f}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {dormitory.facilities?.map((f) => (
-                  <span
-                    key={f}
-                    className="chip bg-white/5 text-white/70 border border-white/10"
-                  >
-                    {f}
-                  </span>
-                ))}
+              <div className="ml-auto">
+                <button
+                  onClick={handleSmartMatch}
+                  disabled={matching}
+                  className="btn-primary text-sm py-2 flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  {matching ? '匹配中...' : '智能匹配'}
+                </button>
               </div>
             </div>
           </GradientCard>
@@ -217,22 +308,22 @@ export default function DormitoryPage() {
               室友概览
             </h2>
             <div className="space-y-3">
-              {dormitory.roommates?.map((r) => (
+              {roommates.map((r) => (
                 <div
-                  key={r.id}
+                  key={r.studentId}
                   className="flex items-center gap-3 p-3 rounded-lg bg-white/[0.03] border border-white/5 hover:bg-white/[0.05] transition-colors"
                 >
                   <img
-                    src={r.avatar}
+                    src={r.avatar ?? ''}
                     alt={r.name}
-                    className="w-10 h-10 rounded-lg border border-white/10 bg-white/5"
+                    className="w-10 h-10 rounded-lg border border-white/10 bg-white/5 object-cover"
                   />
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium text-white truncate">
                       {r.name}
                     </div>
                     <div className="text-xs text-white/40 truncate">
-                      {r.major}
+                      {r.major ?? ''}
                     </div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-white/30" />
@@ -249,8 +340,8 @@ export default function DormitoryPage() {
           室友详情
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {dormitory.roommates?.map((r, idx) => (
-            <RoommateCard key={r.id ?? r.studentId} roommate={r} index={idx} />
+          {roommates.map((r, idx) => (
+            <RoommateCard key={r.studentId} roommate={r} index={idx} />
           ))}
         </div>
       </div>
@@ -302,42 +393,40 @@ export default function DormitoryPage() {
                   室友同意状态
                 </div>
                 <div className="space-y-2">
-                  {dormitory.roommates
-                    ?.filter((r) => r.studentId !== '2023001001')
-                    .map((r) => (
-                      <label
-                        key={r.studentId}
-                        className="flex items-center gap-3 p-3 rounded-lg bg-white/[0.03] border border-white/5"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={formData.roommatesApproved[r.studentId] ?? false}
-                          onChange={(e) =>
-                            setFormData({
-                              ...formData,
-                              roommatesApproved: {
-                                ...formData.roommatesApproved,
-                                [r.studentId]: e.target.checked,
-                              },
-                            })
-                          }
-                          className="w-4 h-4 rounded border-white/20 bg-white/5 text-brand-cyan focus:ring-brand-cyan"
-                        />
-                        <img
-                          src={r.avatar}
-                          alt={r.name}
-                          className="w-8 h-8 rounded border border-white/10 bg-white/5"
-                        />
-                        <span className="text-sm text-white/80 flex-1">{r.name}</span>
-                        {formData.roommatesApproved[r.studentId] ? (
-                          <TagChip variant="success" icon={false}>
-                            <CheckCircle2 className="w-3 h-3" /> 已同意
-                          </TagChip>
-                        ) : (
-                          <span className="text-xs text-white/40">待确认</span>
-                        )}
-                      </label>
-                    ))}
+                  {roommates.map((r) => (
+                    <label
+                      key={r.studentId}
+                      className="flex items-center gap-3 p-3 rounded-lg bg-white/[0.03] border border-white/5"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={formData.roommatesApproved[r.studentId] ?? false}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            roommatesApproved: {
+                              ...formData.roommatesApproved,
+                              [r.studentId]: e.target.checked,
+                            },
+                          })
+                        }
+                        className="w-4 h-4 rounded border-white/20 bg-white/5 text-brand-cyan focus:ring-brand-cyan"
+                      />
+                      <img
+                        src={r.avatar ?? ''}
+                        alt={r.name}
+                        className="w-8 h-8 rounded border border-white/10 bg-white/5 object-cover"
+                      />
+                      <span className="text-sm text-white/80 flex-1">{r.name}</span>
+                      {formData.roommatesApproved[r.studentId] ? (
+                        <TagChip variant="success" icon={false}>
+                          <CheckCircle2 className="w-3 h-3" /> 已同意
+                        </TagChip>
+                      ) : (
+                        <span className="text-xs text-white/40">待确认</span>
+                      )}
+                    </label>
+                  ))}
                 </div>
               </div>
             </div>
@@ -354,8 +443,7 @@ export default function DormitoryPage() {
                   <div className="flex-1">
                     <div className="text-sm text-white/80">室友同意</div>
                     <div className="text-xs text-white/40">
-                      {allApproved}/
-                      {(dormitory.roommates?.length ?? 1) - 1} 人已同意
+                      {allApproved}/{roommates.length} 人已同意
                     </div>
                   </div>
                 </div>
@@ -396,11 +484,20 @@ export default function DormitoryPage() {
               </div>
 
               <div className="mt-5 flex gap-3">
-                <button className="btn-primary flex items-center gap-2">
+                <button onClick={handleSubmit} disabled={submitting} className="btn-primary flex items-center gap-2">
                   <Send className="w-4 h-4" />
-                  提交申请
+                  {submitting ? '提交中...' : '提交申请'}
                 </button>
-                <button className="btn-ghost flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    if (requests.length) {
+                      showToast('info', `共 ${requests.length} 条历史申请`);
+                    } else {
+                      showToast('info', '暂无历史申请');
+                    }
+                  }}
+                  className="btn-ghost flex items-center gap-2"
+                >
                   <Clock className="w-4 h-4" />
                   查看历史
                 </button>

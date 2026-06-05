@@ -15,8 +15,14 @@ import { QRCodeSVG } from 'qrcode.react';
 import GradientCard from '@/components/ui/GradientCard';
 import ProgressRing from '@/components/ui/ProgressRing';
 import TagChip from '@/components/ui/TagChip';
+import { useToastStore } from '@/stores/toastStore';
 import { cn } from '@/lib/utils';
-import { attendanceRecords, attendanceStats } from '@/data/attendance';
+import {
+  getMyAttendance,
+  getQrCode,
+  scanQrCode,
+  type MyAttendanceStats,
+} from '@/api/attendance';
 
 type TabType = 'scan' | 'stats';
 
@@ -25,17 +31,24 @@ const tabs: { key: TabType; label: string; icon: typeof QrCode }[] = [
   { key: 'stats', label: '缺勤统计', icon: BarChart3 },
 ];
 
-function generateCalendarData() {
+function generateCalendarDataFromStats(calendarData: Record<string, number>) {
   const data: { date: string; status: 'present' | 'absent' | 'late' | 'leave' }[] = [];
-  const recordsMap = new Map(attendanceRecords.map((r) => [r.date, r.status]));
-  const baseDate = new Date('2024-05-01');
+  const statusFromCount = (count: number): 'present' | 'absent' | 'late' | 'leave' => {
+    if (count >= 3) return 'absent';
+    if (count === 2) return 'late';
+    if (count === 1) return 'leave';
+    return 'present';
+  };
+  const baseDate = new Date();
+  baseDate.setDate(1);
   for (let i = 0; i < 31; i++) {
     const d = new Date(baseDate);
     d.setDate(d.getDate() + i);
+    if (d.getMonth() !== baseDate.getMonth()) break;
     const key = d.toISOString().split('T')[0];
     data.push({
       date: key,
-      status: (recordsMap.get(key) as 'present' | 'absent' | 'late' | 'leave') || 'present',
+      status: statusFromCount(calendarData[key] ?? 0),
     });
   }
   return data;
@@ -58,12 +71,34 @@ function ScanSignIn() {
   const [countdown, setCountdown] = useState(60);
   const [qrKey, setQrKey] = useState(0);
   const [signedIn, setSignedIn] = useState(false);
+  const [qrToken, setQrToken] = useState<string>('');
+  const [courseName, setCourseName] = useState<string>('数据结构与算法');
+  const [loading, setLoading] = useState(false);
+  const { showToast } = useToastStore();
+
+  const refreshQr = async () => {
+    setLoading(true);
+    try {
+      const res = await getQrCode('c001');
+      setQrToken(res.qrToken);
+      setCourseName(res.courseName);
+      setCountdown(Math.max(5, Math.floor((res.expireAt - Date.now()) / 1000)));
+      setQrKey((k) => k + 1);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '获取二维码失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshQr();
+  }, []);
 
   useEffect(() => {
     if (signedIn) return;
     if (countdown <= 0) {
-      setCountdown(60);
-      setQrKey((k) => k + 1);
+      refreshQr();
       return;
     }
     const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
@@ -71,12 +106,24 @@ function ScanSignIn() {
   }, [countdown, signedIn]);
 
   const handleRefresh = () => {
-    setCountdown(60);
-    setQrKey((k) => k + 1);
+    refreshQr();
   };
 
-  const handleSignIn = () => {
-    setSignedIn(true);
+  const handleSignIn = async () => {
+    if (!qrToken) {
+      showToast('warning', '二维码未加载');
+      return;
+    }
+    setLoading(true);
+    try {
+      await scanQrCode({ qrToken, courseId: 'c001' });
+      setSignedIn(true);
+      showToast('success', '签到成功');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '签到失败');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -98,19 +145,23 @@ function ScanSignIn() {
             >
               <h2 className="text-lg font-semibold text-white mb-1">课堂签到</h2>
               <p className="text-sm text-white/50 mb-6">
-                请使用微信扫描下方二维码完成签到
+                {courseName} · 请使用微信扫描下方二维码完成签到
               </p>
 
               <div className="relative inline-block mb-6">
-                <div className="p-5 rounded-2xl bg-white border-4 border-brand-cyan/30 animate-pulseGlow">
-                  <QRCodeSVG
-                    key={qrKey}
-                    value={`attendance-sign-${Date.now()}-${qrKey}`}
-                    size={200}
-                    level="H"
-                    fgColor="#0A1628"
-                    bgColor="#ffffff"
-                  />
+                <div className="p-5 rounded-2xl bg-white border-4 border-brand-cyan/30 animate-pulseGlow min-h-[250px] min-w-[250px] flex items-center justify-center">
+                  {loading && !qrToken ? (
+                    <div className="w-8 h-8 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+                  ) : (
+                    <QRCodeSVG
+                      key={qrKey}
+                      value={qrToken || `attendance-sign-${Date.now()}-${qrKey}`}
+                      size={200}
+                      level="H"
+                      fgColor="#0A1628"
+                      bgColor="#ffffff"
+                    />
+                  )}
                 </div>
                 <div className="absolute -top-3 -right-3">
                   <ProgressRing
@@ -137,14 +188,15 @@ function ScanSignIn() {
               <div className="flex gap-3 justify-center">
                 <button
                   onClick={handleRefresh}
+                  disabled={loading}
                   className="btn-ghost flex items-center gap-2 text-sm"
                 >
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className={cn('w-4 h-4', loading && 'animate-spin')} />
                   手动刷新
                 </button>
-                <button onClick={handleSignIn} className="btn-primary flex items-center gap-2 text-sm">
+                <button onClick={handleSignIn} disabled={loading || !qrToken} className="btn-primary flex items-center gap-2 text-sm">
                   <CheckCircle2 className="w-4 h-4" />
-                  模拟签到
+                  {loading ? '签到中...' : '模拟签到'}
                 </button>
               </div>
             </motion.div>
@@ -166,7 +218,7 @@ function ScanSignIn() {
               </motion.div>
               <h2 className="text-xl font-bold text-brand-green mb-2">签到成功</h2>
               <p className="text-sm text-white/50">
-                数据结构与算法 · 2024-06-05 09:30
+                {courseName} · {new Date().toLocaleString('zh-CN')}
               </p>
             </motion.div>
           )}
@@ -176,11 +228,19 @@ function ScanSignIn() {
   );
 }
 
-function AbsenceStats() {
-  const absent = attendanceStats.absentCount ?? 0;
+function AbsenceStats({ stats, loading: loadingStats }: { stats: MyAttendanceStats | null; loading: boolean }) {
+  const absent = stats?.absentCount ?? 0;
   const threshold = 5;
   const percent = Math.min((absent / threshold) * 100, 100);
-  const calendarData = generateCalendarData();
+  const calendarData = stats ? generateCalendarDataFromStats(stats.calendarData) : [];
+
+  if (loadingStats || !stats) {
+    return (
+      <div className="flex items-center justify-center py-24">
+        <div className="w-10 h-10 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <motion.div
@@ -196,7 +256,7 @@ function AbsenceStats() {
             缺勤预警
           </h3>
           <TagChip variant={absent >= threshold ? 'danger' : 'warning'}>
-            {absent >= threshold ? '已触发预警' : '正常'}
+            {absent >= threshold ? '已触发预警' : stats.warningTriggered ? '注意' : '正常'}
           </TagChip>
         </div>
 
@@ -247,7 +307,7 @@ function AbsenceStats() {
           <div className="text-center p-3 rounded-lg bg-white/[0.03] border border-white/5">
             <div className="text-xs text-white/40">应出勤</div>
             <div className="text-xl font-bold text-white font-mono mt-1">
-              {attendanceStats.totalClasses}
+              {stats.totalClasses}
             </div>
           </div>
           <div className="text-center p-3 rounded-lg bg-white/[0.03] border border-white/5">
@@ -259,13 +319,13 @@ function AbsenceStats() {
           <div className="text-center p-3 rounded-lg bg-white/[0.03] border border-white/5">
             <div className="text-xs text-white/40">迟到</div>
             <div className="text-xl font-bold text-brand-yellow font-mono mt-1">
-              {attendanceStats.lateCount ?? 0}
+              {stats.lateCount}
             </div>
           </div>
           <div className="text-center p-3 rounded-lg bg-white/[0.03] border border-white/5">
             <div className="text-xs text-white/40">出勤率</div>
             <div className="text-xl font-bold text-brand-cyan font-mono mt-1">
-              {attendanceStats.attendanceRate}%
+              {Math.round(stats.attendanceRate * 100) / 100}%
             </div>
           </div>
         </div>
@@ -273,13 +333,13 @@ function AbsenceStats() {
         <div className="divider-glow my-5" />
 
         <div className="flex flex-wrap gap-3">
-          <TagChip variant={attendanceStats.counselorNotified ? 'success' : 'warning'}>
+          <TagChip variant={stats.counselorNotified ? 'success' : 'warning'}>
             <UserCheck className="w-3 h-3" />
-            {attendanceStats.counselorNotified ? '已通知辅导员' : '待通知辅导员'}
+            {stats.counselorNotified ? '已通知辅导员' : '待通知辅导员'}
           </TagChip>
-          <TagChip variant={attendanceStats.parentNotified ? 'success' : 'danger'}>
+          <TagChip variant={stats.parentNotified ? 'success' : 'danger'}>
             <Phone className="w-3 h-3" />
-            {attendanceStats.parentNotified ? '已通知家长' : '待通知家长'}
+            {stats.parentNotified ? '已通知家长' : '待通知家长'}
           </TagChip>
         </div>
       </GradientCard>
@@ -332,6 +392,16 @@ function AbsenceStats() {
 
 export default function AttendancePage() {
   const [activeTab, setActiveTab] = useState<TabType>('scan');
+  const [stats, setStats] = useState<MyAttendanceStats | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (activeTab === 'stats') {
+      getMyAttendance()
+        .then((s) => setStats(s))
+        .finally(() => setLoading(false));
+    }
+  }, [activeTab]);
 
   return (
     <div className="relative z-10">
@@ -368,7 +438,7 @@ export default function AttendancePage() {
       </div>
 
       {activeTab === 'scan' && <ScanSignIn />}
-      {activeTab === 'stats' && <AbsenceStats />}
+      {activeTab === 'stats' && <AbsenceStats stats={stats} loading={loading} />}
     </div>
   );
 }

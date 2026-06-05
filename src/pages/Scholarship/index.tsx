@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Award,
@@ -11,12 +11,20 @@ import {
   Timer,
   TrendingUp,
   AlertOctagon,
+  CheckCircle2,
 } from 'lucide-react';
 import GradientCard from '@/components/ui/GradientCard';
 import TagChip from '@/components/ui/TagChip';
 import Modal from '@/components/ui/Modal';
+import { useToastStore } from '@/stores/toastStore';
 import { cn } from '@/lib/utils';
-import { scholarships } from '@/data/scholarships';
+import {
+  getScholarships,
+  applyScholarship,
+  getScholarshipRanking,
+  type Scholarship,
+  type ScholarshipRankingItem,
+} from '@/api/scholarships';
 
 const levelConfig: Record<string, { label: string; color: string; bg: string; border: string; text: string }> = {
   national: { label: '国家级', color: '#F5A623', bg: 'from-brand-gold/20 to-brand-gold/5', border: 'border-brand-gold/40', text: 'text-brand-gold' },
@@ -31,17 +39,29 @@ function getLevel(name: string) {
   return 'school';
 }
 
+function deadlineLabel(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const diff = Math.ceil((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  if (diff > 0) return `${d.toLocaleDateString()} · ${diff}天后截止`;
+  if (diff === 0) return `今天截止`;
+  return d.toLocaleDateString();
+}
+
 function ScholarshipCard({
   item,
   index,
+  onApply,
+  applying,
 }: {
-  item: (typeof scholarships)[number];
+  item: Scholarship;
   index: number;
+  onApply: (id: string) => void;
+  applying: boolean;
 }) {
   const level = getLevel(item.name);
   const cfg = levelConfig[level];
-  const appliedPercent = Math.round(((item.applied ?? 0) / item.quota) * 100);
-  const remaining = Math.max(0, item.quota - (item.applied ?? 0));
+  const appliedPercent = Math.round((item.applied / item.quota) * 100);
 
   return (
     <motion.div
@@ -49,7 +69,7 @@ function ScholarshipCard({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5, delay: index * 0.1 }}
     >
-      <GradientCard glow className="p-5 h-full">
+      <GradientCard glow className="p-5 h-full flex flex-col">
         <div className="flex items-start justify-between mb-4">
           <div>
             <div className="flex items-center gap-2.5 mb-2">
@@ -93,7 +113,7 @@ function ScholarshipCard({
             <div className="text-white font-semibold">
               {item.quota}
               <span className="text-white/40 text-sm font-normal">
-                {' '}人 / 剩余 {remaining}
+                {' '}人 / 剩余 {item.remaining}
               </span>
             </div>
           </div>
@@ -102,7 +122,7 @@ function ScholarshipCard({
               <Clock className="w-3 h-3" />
               截止日期
             </div>
-            <div className="text-white text-sm font-medium">{item.deadline}</div>
+            <div className="text-white text-sm font-medium">{deadlineLabel(item.deadline)}</div>
           </div>
         </div>
 
@@ -124,17 +144,39 @@ function ScholarshipCard({
           </div>
         </div>
 
-        <div className="flex gap-2">
-          <button className="btn-primary w-full text-sm py-2">
-            查看详情
-          </button>
+        <div className="mt-auto">
+          {item.hasApplied ? (
+            <button disabled className="btn-primary w-full text-sm py-2 opacity-60 cursor-not-allowed flex items-center justify-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              已申请
+            </button>
+          ) : (
+            <button onClick={() => onApply(item.id)} disabled={applying} className="btn-primary w-full text-sm py-2 flex items-center justify-center gap-1.5">
+              {applying ? '申请中...' : '立即申请'}
+            </button>
+          )}
         </div>
       </GradientCard>
     </motion.div>
   );
 }
 
-function ApplicationProgress() {
+function ApplicationProgress({ items }: { items: ScholarshipRankingItem[] }) {
+  if (!items.length) {
+    return (
+      <GradientCard className="p-5">
+        <h3 className="text-base font-semibold text-white mb-3 flex items-center gap-2">
+          <TrendingUp className="w-4 h-4 text-brand-cyan" />
+          我的申请进度
+        </h3>
+        <div className="text-center py-6">
+          <Medal className="w-10 h-10 text-white/20 mx-auto mb-2" />
+          <p className="text-sm text-white/40">暂无申请记录</p>
+        </div>
+      </GradientCard>
+    );
+  }
+  const mine = items.find((i) => i.comprehensiveScore > 0);
   const stages = [
     { name: '院系公示', progress: 100, done: true },
     { name: '校级公示', progress: 60, done: false },
@@ -148,8 +190,10 @@ function ApplicationProgress() {
       <div className="space-y-4">
         <div className="flex items-center justify-between mb-1">
           <div>
-            <div className="text-sm text-white/80">校级一等奖学金</div>
-            <div className="text-xs text-white/40 mt-0.5">当前排名：第 18 名 / 共 45 人</div>
+            <div className="text-sm text-white/80">国家奖学金</div>
+            <div className="text-xs text-white/40 mt-0.5">
+              当前排名：第 {mine?.rank ?? '—'} 名 / 共 {items.length} 人
+            </div>
           </div>
           <div className="text-right">
             <div className="text-xs text-white/40">公示剩余</div>
@@ -204,10 +248,41 @@ function ApplicationProgress() {
 
 export default function ScholarshipPage() {
   const [appealOpen, setAppealOpen] = useState(false);
-  const [appealForm, setAppealForm] = useState({
-    scholarshipId: '',
-    reason: '',
-  });
+  const [appealForm, setAppealForm] = useState({ scholarshipId: '', reason: '' });
+  const [list, setList] = useState<Scholarship[]>([]);
+  const [ranking, setRanking] = useState<ScholarshipRankingItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const { showToast } = useToastStore();
+
+  useEffect(() => {
+    Promise.all([getScholarships()])
+      .then(([s]) => setList(s))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (list.length > 0) {
+      getScholarshipRanking(list[0].id)
+        .then((r) => setRanking(r))
+        .catch(() => setRanking([]));
+    }
+  }, [list]);
+
+  const handleApply = async (id: string) => {
+    setApplyingId(id);
+    try {
+      await applyScholarship(id);
+      showToast('success', '申请已提交');
+      const updated = await getScholarships();
+      setList(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '申请失败';
+      showToast('error', msg);
+    } finally {
+      setApplyingId(null);
+    }
+  };
 
   return (
     <div className="relative z-10">
@@ -223,14 +298,26 @@ export default function ScholarshipPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
         <div className="lg:col-span-2">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {scholarships.map((s, idx) => (
-              <ScholarshipCard key={s.id} item={s} index={idx} />
-            ))}
-          </div>
+          {loading ? (
+            <div className="flex items-center justify-center py-24">
+              <div className="w-8 h-8 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {list.map((s, idx) => (
+                <ScholarshipCard
+                  key={s.id}
+                  item={s}
+                  index={idx}
+                  onApply={handleApply}
+                  applying={applyingId === s.id}
+                />
+              ))}
+            </div>
+          )}
         </div>
         <div className="space-y-4">
-          <ApplicationProgress />
+          <ApplicationProgress items={ranking} />
           <GradientCard className="p-5">
             <h3 className="text-base font-semibold text-white mb-3 flex items-center gap-2">
               <Medal className="w-4 h-4 text-brand-gold" />
@@ -279,14 +366,14 @@ export default function ScholarshipPage() {
             width="max-w-xl"
             footer={
               <>
-                <button
-                  onClick={() => setAppealOpen(false)}
-                  className="btn-ghost text-sm py-2"
-                >
+                <button onClick={() => setAppealOpen(false)} className="btn-ghost text-sm py-2">
                   取消
                 </button>
                 <button
-                  onClick={() => setAppealOpen(false)}
+                  onClick={() => {
+                    showToast('success', '申诉已提交');
+                    setAppealOpen(false);
+                  }}
                   className="btn-primary text-sm py-2 flex items-center gap-1.5"
                 >
                   <Send className="w-4 h-4" />
@@ -308,8 +395,8 @@ export default function ScholarshipPage() {
                   className="input-field"
                 >
                   <option value="">请选择</option>
-                  {scholarships.map((s) => (
-                    <option key={s.id}>{s.name}</option>
+                  {list.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </select>
               </div>

@@ -18,13 +18,22 @@ import {
   Trash2,
   LogIn,
 } from 'lucide-react';
-import { useCourseStore } from '@/stores/courseStore';
 import { useToastStore } from '@/stores/toastStore';
 import ProgressRing from '@/components/ui/ProgressRing';
 import TagChip from '@/components/ui/TagChip';
 import GradientCard from '@/components/ui/GradientCard';
 import Modal from '@/components/ui/Modal';
-import type { Course, QueueItem } from '@/types';
+import {
+  getRecommended,
+  getCourses,
+  enrollCourse,
+  dropCourse,
+  confirmCourse,
+  getMyEnrollments,
+  type CourseWithMeta,
+  type EnrollmentItem,
+} from '@/api/courses';
+import type { Course, TimeSlot } from '@/types';
 import { cn } from '@/lib/utils';
 
 type TabKey = 'ai' | 'all' | 'schedule' | 'queue';
@@ -36,7 +45,7 @@ const TABS: { key: TabKey; label: string; icon: typeof Sparkles }[] = [
   { key: 'queue', label: '排队队列', icon: ListOrdered },
 ];
 
-const CATEGORIES = ['全部', '计算机', '数学', '英语', '物理'];
+const CATEGORIES = ['全部', '计算机', '数学', '英语', '物理', '必修课', '选修课'];
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五'];
 const PERIODS = [1, 2, 3, 4, 5, 6, 7, 8];
 const PERIOD_TIMES: Record<number, string> = {
@@ -55,6 +64,8 @@ const CATEGORY_COLORS: Record<string, string> = {
   数学: 'from-brand-blue/80 to-brand-navy',
   英语: 'from-brand-gold/80 to-brand-orange',
   物理: 'from-brand-purple/80 to-brand-navy',
+  必修课: 'from-brand-cyan/80 to-brand-navy',
+  选修课: 'from-brand-blue/80 to-brand-navy',
 };
 
 const containerVariants = {
@@ -95,24 +106,62 @@ export default function Courses() {
   const [dropConfirm, setDropConfirm] = useState<Course | null>(null);
   const [, forceTick] = useState(0);
 
-  const { courses, enrolledIds, queueItems, enroll, queue, dropCourse, confirmSeat } = useCourseStore();
   const { showToast } = useToastStore();
 
-  const studentId = 'S2023001';
+  const [recommended, setRecommended] = useState<CourseWithMeta[]>([]);
+  const [allCourses, setAllCourses] = useState<CourseWithMeta[]>([]);
+  const [enrollments, setEnrollments] = useState<EnrollmentItem[]>([]);
+  const [loading, setLoading] = useState({ ai: true, all: true, me: true });
+
+  const loadAll = async () => {
+    try {
+      const [rec, courses, myEnr] = await Promise.all([
+        getRecommended().catch(() => [] as CourseWithMeta[]),
+        getCourses().then(r => r.list).catch(() => [] as CourseWithMeta[]),
+        getMyEnrollments().catch(() => [] as EnrollmentItem[]),
+      ]);
+      setRecommended(rec);
+      setAllCourses(courses);
+      setEnrollments(myEnr);
+    } finally {
+      setLoading({ ai: false, all: false, me: false });
+    }
+  };
+
+  const refreshEnrollments = async () => {
+    try {
+      const myEnr = await getMyEnrollments();
+      setEnrollments(myEnr);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => forceTick((x) => x + 1), 1000);
     return () => clearInterval(timer);
   }, []);
 
+  const enrolledIds = useMemo(
+    () => enrollments.filter(e => e.status === 'enrolled').map(e => e.course?.id).filter(Boolean) as string[],
+    [enrollments]
+  );
+
   const enrolledCourses = useMemo(
-    () => courses.filter((c) => enrolledIds.includes(c.id)),
-    [courses, enrolledIds]
+    () => enrollments
+      .filter(e => e.status === 'enrolled' && e.course)
+      .map(e => e.course!)
+      .filter((c): c is Course => !!c),
+    [enrollments]
   );
 
   const myQueueItems = useMemo(
-    () => queueItems.filter((q) => q.studentId === studentId && q.status !== 'confirmed' && q.status !== 'expired'),
-    [queueItems, studentId]
+    () => enrollments.filter(e => e.status === 'queuing' || e.status === 'locked'),
+    [enrollments]
   );
 
   const hasConflict = (course: Course): boolean => {
@@ -129,15 +178,11 @@ export default function Courses() {
     return false;
   };
 
-  const getCourseQueueCount = (courseId: string): number => {
-    return queueItems.filter((q) => q.courseId === courseId && q.status === 'queuing').length;
+  const getMyQueueItem = (courseId: string): EnrollmentItem | undefined => {
+    return myQueueItems.find(q => q.course?.id === courseId);
   };
 
-  const getMyQueueItem = (courseId: string): QueueItem | undefined => {
-    return queueItems.find((q) => q.courseId === courseId && q.studentId === studentId);
-  };
-
-  const handleEnroll = (course: Course) => {
+  const handleEnroll = async (course: Course) => {
     if (enrolledIds.includes(course.id)) {
       showToast('warning', '你已经选了这门课');
       return;
@@ -146,49 +191,71 @@ export default function Courses() {
       showToast('error', `与已选课程存在时间冲突：${course.name}`);
       return;
     }
-    if (course.enrolled >= course.maxStudents) {
-      queue(course.id);
-      showToast('info', `课程已满，已加入排队队列：${course.name}`);
-    } else {
-      enroll(course.id);
-      showToast('success', `选课成功：${course.name}`);
+    try {
+      const result = await enrollCourse(course.id);
+      if (result.status === 'queuing') {
+        showToast('info', `课程已满，已加入排队队列：${course.name}`);
+      } else {
+        showToast('success', `选课成功：${course.name}`);
+      }
+      await refreshEnrollments();
+      // 刷新推荐和全部课程以更新状态
+      const [rec, all] = await Promise.all([
+        getRecommended().catch(() => [] as CourseWithMeta[]),
+        getCourses().then(r => r.list).catch(() => [] as CourseWithMeta[]),
+      ]);
+      setRecommended(rec);
+      setAllCourses(all);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '选课失败';
+      showToast('error', msg);
     }
   };
 
-  const handleConfirmSeat = (courseId: string) => {
-    confirmSeat(courseId);
-    const course = courses.find((c) => c.id === courseId);
-    showToast('success', `确认选课成功：${course?.name}`);
+  const handleConfirmSeat = async (courseId: string) => {
+    try {
+      await confirmCourse(courseId);
+      const course = allCourses.find(c => c.id === courseId);
+      showToast('success', `确认选课成功：${course?.name}`);
+      await refreshEnrollments();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '确认失败';
+      showToast('error', msg);
+    }
   };
 
-  const handleDropCourse = (course: Course) => {
-    dropCourse(course.id);
-    setDropConfirm(null);
-    showToast('success', `已退课：${course.name}`);
+  const handleDropCourse = async (course: Course) => {
+    try {
+      await dropCourse(course.id);
+      setDropConfirm(null);
+      showToast('success', `已退课：${course.name}`);
+      await refreshEnrollments();
+      const [rec, all] = await Promise.all([
+        getRecommended().catch(() => [] as CourseWithMeta[]),
+        getCourses().then(r => r.list).catch(() => [] as CourseWithMeta[]),
+      ]);
+      setRecommended(rec);
+      setAllCourses(all);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '退课失败';
+      showToast('error', msg);
+    }
   };
 
-  const handleCancelQueue = (courseId: string) => {
-    const qi = getMyQueueItem(courseId);
-    if (!qi) return;
-    const newItems = queueItems.filter((q) => !(q.courseId === courseId && q.studentId === studentId));
-    const sameCourseRemain = newItems.filter((q) => q.courseId === courseId && q.status === 'queuing');
-    const repositioned = newItems.map((q) => {
-      if (q.courseId === courseId && q.status === 'queuing') {
-        const idx = sameCourseRemain.findIndex((x) => x.studentId === q.studentId);
-        return { ...q, position: idx + 1, totalInQueue: sameCourseRemain.length };
-      }
-      if (q.courseId === courseId) {
-        return { ...q, totalInQueue: sameCourseRemain.length };
-      }
-      return q;
-    });
-    useCourseStore.setState({ queueItems: repositioned });
-    const course = courses.find((c) => c.id === courseId);
-    showToast('info', `已退出排队：${course?.name}`);
+  const handleCancelQueue = async (courseId: string) => {
+    try {
+      await dropCourse(courseId);
+      const course = allCourses.find(c => c.id === courseId);
+      showToast('info', `已退出排队：${course?.name}`);
+      await refreshEnrollments();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '退出失败';
+      showToast('error', msg);
+    }
   };
 
   const filteredAllCourses = useMemo(() => {
-    return courses.filter((c) => {
+    return allCourses.filter((c) => {
       const catOk = activeCategory === '全部' || c.category === activeCategory;
       const q = searchQuery.trim().toLowerCase();
       const searchOk =
@@ -198,13 +265,12 @@ export default function Courses() {
         c.department.toLowerCase().includes(q);
       return catOk && searchOk;
     });
-  }, [courses, activeCategory, searchQuery]);
+  }, [allCourses, activeCategory, searchQuery]);
 
   const aiRecommended = useMemo(() => {
-    return [...courses]
-      .filter((c) => c.matchScore !== undefined)
+    return [...recommended]
       .sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0));
-  }, [courses]);
+  }, [recommended]);
 
   const scheduleCells = useMemo(() => {
     const cells: Record<string, Course> = {};
@@ -216,6 +282,12 @@ export default function Courses() {
     }
     return cells;
   }, [enrolledCourses]);
+
+  const LoadingSpinner = () => (
+    <div className="flex items-center justify-center py-16">
+      <div className="w-8 h-8 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+    </div>
+  );
 
   return (
     <div className="min-h-screen p-6 md:p-8 relative z-10">
@@ -266,20 +338,28 @@ export default function Courses() {
               exit={{ opacity: 0 }}
               variants={containerVariants}
             >
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                {aiRecommended.map((course, idx) => (
-                  <CourseCard
-                    key={course.id}
-                    course={course}
-                    index={idx}
-                    enrolled={enrolledIds.includes(course.id)}
-                    queued={!!getMyQueueItem(course.id)}
-                    queueCount={getCourseQueueCount(course.id)}
-                    conflict={hasConflict(course)}
-                    onEnroll={() => handleEnroll(course)}
-                  />
-                ))}
-              </div>
+              {loading.ai ? (
+                <LoadingSpinner />
+              ) : aiRecommended.length === 0 ? (
+                <div className="glass-card p-16 text-center">
+                  <Sparkles className="w-16 h-16 text-white/20 mx-auto mb-4" />
+                  <p className="text-white/50 text-lg">暂无推荐课程</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {aiRecommended.map((course, idx) => (
+                    <CourseCard
+                      key={course.id}
+                      course={course}
+                      index={idx}
+                      enrolled={enrolledIds.includes(course.id)}
+                      queued={!!getMyQueueItem(course.id)}
+                      conflict={hasConflict(course)}
+                      onEnroll={() => handleEnroll(course)}
+                    />
+                  ))}
+                </div>
+              )}
             </motion.div>
           )}
 
@@ -331,131 +411,135 @@ export default function Courses() {
               </div>
 
               <div className="glass-card overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="text-white/50 text-xs uppercase tracking-wider">
-                        <th className="text-left px-5 py-4 font-medium">课程名称</th>
-                        <th className="text-left px-5 py-4 font-medium">教师</th>
-                        <th className="text-left px-5 py-4 font-medium">学院</th>
-                        <th className="text-left px-5 py-4 font-medium">分类</th>
-                        <th className="text-center px-5 py-4 font-medium">学分</th>
-                        <th className="text-center px-5 py-4 font-medium">已选/容量</th>
-                        <th className="text-left px-5 py-4 font-medium">上课时间</th>
-                        <th className="text-center px-5 py-4 font-medium">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredAllCourses.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="px-5 py-12 text-center text-white/40">
-                            暂无匹配的课程
-                          </td>
+                {loading.all ? (
+                  <LoadingSpinner />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-white/50 text-xs uppercase tracking-wider">
+                          <th className="text-left px-5 py-4 font-medium">课程名称</th>
+                          <th className="text-left px-5 py-4 font-medium">教师</th>
+                          <th className="text-left px-5 py-4 font-medium">学院</th>
+                          <th className="text-left px-5 py-4 font-medium">分类</th>
+                          <th className="text-center px-5 py-4 font-medium">学分</th>
+                          <th className="text-center px-5 py-4 font-medium">已选/容量</th>
+                          <th className="text-left px-5 py-4 font-medium">上课时间</th>
+                          <th className="text-center px-5 py-4 font-medium">操作</th>
                         </tr>
-                      ) : (
-                        filteredAllCourses.map((course, idx) => {
-                          const isEnrolled = enrolledIds.includes(course.id);
-                          const queued = !!getMyQueueItem(course.id);
-                          const full = course.enrolled >= course.maxStudents;
-                          const conflict = hasConflict(course);
-                          return (
-                            <motion.tr
-                              key={course.id}
-                              variants={itemVariants}
-                              className={cn(
-                                'border-t border-white/5 transition-colors hover:bg-white/[0.03]',
-                                idx % 2 === 0 ? 'bg-white/[0.015]' : ''
-                              )}
-                            >
-                              <td className="px-5 py-3.5">
-                                <div className="font-medium text-white">{course.name}</div>
-                                {conflict && (
-                                  <div className="flex items-center gap-1 mt-1 text-brand-red text-xs">
-                                    <AlertTriangle className="w-3 h-3" />
-                                    时间冲突
-                                  </div>
+                      </thead>
+                      <tbody>
+                        {filteredAllCourses.length === 0 ? (
+                          <tr>
+                            <td colSpan={8} className="px-5 py-12 text-center text-white/40">
+                              暂无匹配的课程
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredAllCourses.map((course, idx) => {
+                            const isEnrolled = enrolledIds.includes(course.id);
+                            const queued = !!getMyQueueItem(course.id);
+                            const full = course.enrolled >= course.maxStudents;
+                            const conflict = hasConflict(course);
+                            return (
+                              <motion.tr
+                                key={course.id}
+                                variants={itemVariants}
+                                className={cn(
+                                  'border-t border-white/5 transition-colors hover:bg-white/[0.03]',
+                                  idx % 2 === 0 ? 'bg-white/[0.015]' : ''
                                 )}
-                              </td>
-                              <td className="px-5 py-3.5">
-                                <div className="flex items-center gap-1.5 text-white/80">
-                                  <User className="w-3.5 h-3.5 text-white/40" />
-                                  {course.teacher}
-                                </div>
-                              </td>
-                              <td className="px-5 py-3.5 text-white/50">{course.department}</td>
-                              <td className="px-5 py-3.5">
-                                <span className="chip bg-brand-cyan/10 text-brand-cyan border border-brand-cyan/25">
-                                  {course.category}
-                                </span>
-                              </td>
-                              <td className="px-5 py-3.5 text-center text-white/80 font-medium">
-                                {course.credits}
-                              </td>
-                              <td className="px-5 py-3.5 text-center">
-                                <div className="text-white/80">
-                                  <span className={full ? 'text-brand-orange font-semibold' : ''}>
-                                    {course.enrolled}
-                                  </span>
-                                  <span className="text-white/30 mx-1">/</span>
-                                  <span>{course.maxStudents}</span>
-                                </div>
-                                <div className="mt-1.5 h-1.5 w-24 mx-auto bg-white/5 rounded-full overflow-hidden">
-                                  <div
-                                    className={cn(
-                                      'h-full rounded-full',
-                                      full
-                                        ? 'bg-gradient-to-r from-brand-orange to-brand-red'
-                                        : 'bg-gradient-to-r from-brand-cyan to-brand-navy'
-                                    )}
-                                    style={{ width: `${(course.enrolled / course.maxStudents) * 100}%` }}
-                                  />
-                                </div>
-                              </td>
-                              <td className="px-5 py-3.5">
-                                <div className="space-y-1">
-                                  {course.timeSlots.map((slot, i) => (
-                                    <div key={i} className="flex items-center gap-1.5 text-xs text-white/50">
-                                      <Clock className="w-3 h-3" />
-                                      {slot.day} {slot.start}-{slot.end}
-                                      <MapPin className="w-3 h-3 ml-1" />
-                                      {slot.location}
+                              >
+                                <td className="px-5 py-3.5">
+                                  <div className="font-medium text-white">{course.name}</div>
+                                  {conflict && (
+                                    <div className="flex items-center gap-1 mt-1 text-brand-red text-xs">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      时间冲突
                                     </div>
-                                  ))}
-                                </div>
-                              </td>
-                              <td className="px-5 py-3.5 text-center">
-                                {isEnrolled ? (
-                                  <TagChip variant="success" icon>
-                                    已选课
-                                  </TagChip>
-                                ) : queued ? (
-                                  <TagChip variant="warning" icon>
-                                    排队中
-                                  </TagChip>
-                                ) : (
-                                  <button
-                                    onClick={() => handleEnroll(course)}
-                                    disabled={conflict}
-                                    className={cn(
-                                      'px-4 py-1.5 rounded-lg text-sm font-medium transition-all',
-                                      conflict
-                                        ? 'bg-brand-red/15 text-brand-red border border-brand-red/30 cursor-not-allowed'
-                                        : full
-                                        ? 'bg-brand-gold/20 text-brand-gold border border-brand-gold/40 hover:bg-brand-gold/30'
-                                        : 'btn-primary !py-1.5 !px-4 text-sm'
-                                    )}
-                                  >
-                                    {conflict ? '时间冲突' : full ? '加入排队' : '立即选课'}
-                                  </button>
-                                )}
-                              </td>
-                            </motion.tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                                  )}
+                                </td>
+                                <td className="px-5 py-3.5">
+                                  <div className="flex items-center gap-1.5 text-white/80">
+                                    <User className="w-3.5 h-3.5 text-white/40" />
+                                    {course.teacher}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3.5 text-white/50">{course.department}</td>
+                                <td className="px-5 py-3.5">
+                                  <span className="chip bg-brand-cyan/10 text-brand-cyan border border-brand-cyan/25">
+                                    {course.category}
+                                  </span>
+                                </td>
+                                <td className="px-5 py-3.5 text-center text-white/80 font-medium">
+                                  {course.credits}
+                                </td>
+                                <td className="px-5 py-3.5 text-center">
+                                  <div className="text-white/80">
+                                    <span className={full ? 'text-brand-orange font-semibold' : ''}>
+                                      {course.enrolled}
+                                    </span>
+                                    <span className="text-white/30 mx-1">/</span>
+                                    <span>{course.maxStudents}</span>
+                                  </div>
+                                  <div className="mt-1.5 h-1.5 w-24 mx-auto bg-white/5 rounded-full overflow-hidden">
+                                    <div
+                                      className={cn(
+                                        'h-full rounded-full',
+                                        full
+                                          ? 'bg-gradient-to-r from-brand-orange to-brand-red'
+                                          : 'bg-gradient-to-r from-brand-cyan to-brand-navy'
+                                      )}
+                                      style={{ width: `${(course.enrolled / Math.max(1, course.maxStudents)) * 100}%` }}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3.5">
+                                  <div className="space-y-1">
+                                    {course.timeSlots.map((slot, i) => (
+                                      <div key={i} className="flex items-center gap-1.5 text-xs text-white/50">
+                                        <Clock className="w-3 h-3" />
+                                        {slot.day} {slot.start}-{slot.end}
+                                        <MapPin className="w-3 h-3 ml-1" />
+                                        {slot.location}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3.5 text-center">
+                                  {isEnrolled ? (
+                                    <TagChip variant="success" icon>
+                                      已选课
+                                    </TagChip>
+                                  ) : queued ? (
+                                    <TagChip variant="warning" icon>
+                                      排队中
+                                    </TagChip>
+                                  ) : (
+                                    <button
+                                      onClick={() => handleEnroll(course)}
+                                      disabled={conflict}
+                                      className={cn(
+                                        'px-4 py-1.5 rounded-lg text-sm font-medium transition-all',
+                                        conflict
+                                          ? 'bg-brand-red/15 text-brand-red border border-brand-red/30 cursor-not-allowed'
+                                          : full
+                                          ? 'bg-brand-gold/20 text-brand-gold border border-brand-gold/40 hover:bg-brand-gold/30'
+                                          : 'btn-primary !py-1.5 !px-4 text-sm'
+                                      )}
+                                    >
+                                      {conflict ? '时间冲突' : full ? '加入排队' : '立即选课'}
+                                    </button>
+                                  )}
+                                </td>
+                              </motion.tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </motion.div>
           )}
@@ -468,127 +552,133 @@ export default function Courses() {
               exit={{ opacity: 0 }}
               variants={containerVariants}
             >
-              <div className="glass-card overflow-hidden">
-                <div className="p-5 border-b border-white/5 flex items-center justify-between">
-                  <div>
-                    <h3 className="text-lg font-semibold text-white">本周课表</h3>
-                    <p className="text-sm text-white/40 mt-0.5">
-                      已选 {enrolledCourses.length} 门课程 · 共{' '}
-                      {enrolledCourses.reduce((s, c) => s + c.credits, 0)} 学分
-                    </p>
-                  </div>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[800px]">
-                    <thead>
-                      <tr>
-                        <th className="w-16 p-3 text-center text-white/40 text-xs font-medium">节次</th>
-                        {WEEKDAYS.map((d) => (
-                          <th key={d} className="p-3 text-center text-white/70 text-sm font-medium">
-                            {d}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {PERIODS.slice(0, 5).map((period) => (
-                        <tr key={period} className="border-t border-white/5">
-                          <td className="p-2 text-center">
-                            <div className="text-white/70 font-semibold text-sm">第{period}节</div>
-                            <div className="text-white/30 text-[10px] mt-0.5">{PERIOD_TIMES[period]}</div>
-                          </td>
-                          {WEEKDAYS.map((day) => {
-                            const course = scheduleCells[`${day}-${period}`];
-                            return (
-                              <td key={`${day}-${period}`} className="p-1.5 align-top" style={{ height: 96 }}>
-                                {course ? (
-                                  <motion.div
-                                    layout
-                                    initial={{ opacity: 0, scale: 0.9 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    transition={{ type: 'spring', stiffness: 300, damping: 24 }}
-                                    onClick={() => setDropConfirm(course)}
-                                    className={cn(
-                                      'h-full rounded-lg p-2.5 cursor-pointer relative overflow-hidden group',
-                                      'bg-gradient-to-br',
-                                      CATEGORY_COLORS[course.category] || 'from-brand-cyan/80 to-brand-navy'
-                                    )}
-                                    style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.25)' }}
-                                  >
-                                    <div className="relative z-10">
-                                      <div className="text-white font-semibold text-[13px] leading-tight line-clamp-2">
-                                        {course.name}
-                                      </div>
-                                      <div className="text-white/80 text-[11px] mt-1.5 flex items-center gap-1">
-                                        <User className="w-3 h-3" />
-                                        {course.teacher}
-                                      </div>
-                                      <div className="text-white/70 text-[11px] mt-0.5 flex items-center gap-1">
-                                        <MapPin className="w-3 h-3" />
-                                        {course.timeSlots.find((s) => s.day === day)?.location}
-                                      </div>
-                                    </div>
-                                    <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-all flex items-center justify-center opacity-0 group-hover:opacity-100 z-20">
-                                      <span className="text-white text-xs font-medium bg-brand-red/80 px-3 py-1 rounded-full">
-                                        点击退课
-                                      </span>
-                                    </div>
-                                  </motion.div>
-                                ) : (
-                                  <div className="h-full rounded-lg bg-white/[0.02] border border-dashed border-white/5" />
-                                )}
+              {loading.me ? (
+                <LoadingSpinner />
+              ) : (
+                <>
+                  <div className="glass-card overflow-hidden">
+                    <div className="p-5 border-b border-white/5 flex items-center justify-between">
+                      <div>
+                        <h3 className="text-lg font-semibold text-white">本周课表</h3>
+                        <p className="text-sm text-white/40 mt-0.5">
+                          已选 {enrolledCourses.length} 门课程 · 共{' '}
+                          {enrolledCourses.reduce((s, c) => s + c.credits, 0)} 学分
+                        </p>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[800px]">
+                        <thead>
+                          <tr>
+                            <th className="w-16 p-3 text-center text-white/40 text-xs font-medium">节次</th>
+                            {WEEKDAYS.map((d) => (
+                              <th key={d} className="p-3 text-center text-white/70 text-sm font-medium">
+                                {d}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {PERIODS.slice(0, 5).map((period) => (
+                            <tr key={period} className="border-t border-white/5">
+                              <td className="p-2 text-center">
+                                <div className="text-white/70 font-semibold text-sm">第{period}节</div>
+                                <div className="text-white/30 text-[10px] mt-0.5">{PERIOD_TIMES[period]}</div>
                               </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {enrolledCourses.length > 0 && (
-                <motion.div variants={itemVariants} className="mt-6">
-                  <h3 className="text-base font-semibold text-white mb-4">已选课程列表</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {enrolledCourses.map((course) => (
-                      <GradientCard key={course.id} className="p-4">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex-1 min-w-0">
-                            <div className="font-semibold text-white truncate">{course.name}</div>
-                            <div className="text-sm text-white/50 mt-1 flex items-center gap-1.5">
-                              <User className="w-3.5 h-3.5" />
-                              {course.teacher}
-                            </div>
-                            <div className="flex items-center gap-2 mt-2">
-                              <span className="chip bg-brand-cyan/10 text-brand-cyan border border-brand-cyan/25">
-                                {course.credits} 学分
-                              </span>
-                              <span className="chip bg-white/5 text-white/60 border border-white/10">
-                                {course.category}
-                              </span>
-                            </div>
-                            <div className="mt-3 space-y-1">
-                              {course.timeSlots.map((slot, i) => (
-                                <div key={i} className="text-xs text-white/40 flex items-center gap-1.5">
-                                  <Clock className="w-3 h-3" />
-                                  {slot.day} {slot.start}-{slot.end} · {slot.location}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                          <button
-                            onClick={() => setDropConfirm(course)}
-                            className="p-2 rounded-lg bg-brand-red/10 text-brand-red hover:bg-brand-red/20 transition-colors"
-                            title="退课"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </GradientCard>
-                    ))}
+                              {WEEKDAYS.map((day) => {
+                                const course = scheduleCells[`${day}-${period}`];
+                                return (
+                                  <td key={`${day}-${period}`} className="p-1.5 align-top" style={{ height: 96 }}>
+                                    {course ? (
+                                      <motion.div
+                                        layout
+                                        initial={{ opacity: 0, scale: 0.9 }}
+                                        animate={{ opacity: 1, scale: 1 }}
+                                        transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                                        onClick={() => setDropConfirm(course)}
+                                        className={cn(
+                                          'h-full rounded-lg p-2.5 cursor-pointer relative overflow-hidden group',
+                                          'bg-gradient-to-br',
+                                          CATEGORY_COLORS[course.category] || 'from-brand-cyan/80 to-brand-navy'
+                                        )}
+                                        style={{ boxShadow: '0 4px 14px rgba(0,0,0,0.25)' }}
+                                      >
+                                        <div className="relative z-10">
+                                          <div className="text-white font-semibold text-[13px] leading-tight line-clamp-2">
+                                            {course.name}
+                                          </div>
+                                          <div className="text-white/80 text-[11px] mt-1.5 flex items-center gap-1">
+                                            <User className="w-3 h-3" />
+                                            {course.teacher}
+                                          </div>
+                                          <div className="text-white/70 text-[11px] mt-0.5 flex items-center gap-1">
+                                            <MapPin className="w-3 h-3" />
+                                            {course.timeSlots.find((s) => s.day === day)?.location}
+                                          </div>
+                                        </div>
+                                        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-all flex items-center justify-center opacity-0 group-hover:opacity-100 z-20">
+                                          <span className="text-white text-xs font-medium bg-brand-red/80 px-3 py-1 rounded-full">
+                                            点击退课
+                                          </span>
+                                        </div>
+                                      </motion.div>
+                                    ) : (
+                                      <div className="h-full rounded-lg bg-white/[0.02] border border-dashed border-white/5" />
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </motion.div>
+
+                  {enrolledCourses.length > 0 && (
+                    <motion.div variants={itemVariants} className="mt-6">
+                      <h3 className="text-base font-semibold text-white mb-4">已选课程列表</h3>
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {enrolledCourses.map((course) => (
+                          <GradientCard key={course.id} className="p-4">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex-1 min-w-0">
+                                <div className="font-semibold text-white truncate">{course.name}</div>
+                                <div className="text-sm text-white/50 mt-1 flex items-center gap-1.5">
+                                  <User className="w-3.5 h-3.5" />
+                                  {course.teacher}
+                                </div>
+                                <div className="flex items-center gap-2 mt-2">
+                                  <span className="chip bg-brand-cyan/10 text-brand-cyan border border-brand-cyan/25">
+                                    {course.credits} 学分
+                                  </span>
+                                  <span className="chip bg-white/5 text-white/60 border border-white/10">
+                                    {course.category}
+                                  </span>
+                                </div>
+                                <div className="mt-3 space-y-1">
+                                  {course.timeSlots.map((slot, i) => (
+                                    <div key={i} className="text-xs text-white/40 flex items-center gap-1.5">
+                                      <Clock className="w-3 h-3" />
+                                      {slot.day} {slot.start}-{slot.end} · {slot.location}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => setDropConfirm(course)}
+                                className="p-2 rounded-lg bg-brand-red/10 text-brand-red hover:bg-brand-red/20 transition-colors"
+                                title="退课"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </GradientCard>
+                        ))}
+                      </div>
+                    </motion.div>
+                  )}
+                </>
               )}
             </motion.div>
           )}
@@ -601,7 +691,9 @@ export default function Courses() {
               exit={{ opacity: 0 }}
               variants={containerVariants}
             >
-              {myQueueItems.length === 0 ? (
+              {loading.me ? (
+                <LoadingSpinner />
+              ) : myQueueItems.length === 0 ? (
                 <div className="glass-card p-16 text-center">
                   <ListOrdered className="w-16 h-16 text-white/20 mx-auto mb-4" />
                   <p className="text-white/50 text-lg">暂无排队中的课程</p>
@@ -610,17 +702,17 @@ export default function Courses() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   {myQueueItems.map((qi, idx) => {
-                    const course = courses.find((c) => c.id === qi.courseId);
+                    const course = qi.course;
                     if (!course) return null;
                     const now = Date.now();
                     const isLocked = qi.status === 'locked';
-                    const timeLeft = (qi.lockedUntil ?? 0) - now;
+                    const timeLeft = qi.lockedRemaining ?? 0;
                     const totalLock = 15 * 60 * 1000;
                     const pct = Math.max(0, Math.min(100, (timeLeft / totalLock) * 100));
                     const urgent = timeLeft > 0 && timeLeft <= 3 * 60 * 1000;
 
                     return (
-                      <motion.div key={`${qi.courseId}-${idx}`} variants={itemVariants}>
+                      <motion.div key={`${course.id}-${idx}`} variants={itemVariants}>
                         <GradientCard className="p-5">
                           <div className="flex items-start gap-4">
                             <div className="relative flex-shrink-0">
@@ -648,7 +740,7 @@ export default function Courses() {
                               ) : (
                                 <div className="w-[72px] h-[72px] rounded-full bg-gradient-to-br from-brand-gold/20 to-brand-orange/10 flex flex-col items-center justify-center border border-brand-gold/30">
                                   <Users className="w-5 h-5 text-brand-gold" />
-                                  <div className="text-xs font-bold text-brand-gold mt-1">#{qi.position}</div>
+                                  <div className="text-xs font-bold text-brand-gold mt-1">#{qi.position?.current ?? 0}</div>
                                 </div>
                               )}
                             </div>
@@ -673,9 +765,9 @@ export default function Courses() {
                                   </div>
                                 ) : (
                                   <div className="text-white/60">
-                                    当前位次 <span className="text-brand-gold font-bold">#{qi.position}</span>
+                                    当前位次 <span className="text-brand-gold font-bold">#{qi.position?.current ?? 0}</span>
                                     <span className="mx-1 text-white/20">/</span>
-                                    共 {qi.totalInQueue} 人
+                                    共 {qi.position?.total ?? 0} 人
                                   </div>
                                 )}
                               </div>
@@ -766,17 +858,17 @@ export default function Courses() {
 }
 
 interface CourseCardProps {
-  course: Course;
+  course: CourseWithMeta;
   index: number;
   enrolled: boolean;
   queued: boolean;
-  queueCount: number;
   conflict: boolean;
   onEnroll: () => void;
 }
 
-function CourseCard({ course, index, enrolled, queued, queueCount, conflict, onEnroll }: CourseCardProps) {
+function CourseCard({ course, index, enrolled, queued, conflict, onEnroll }: CourseCardProps) {
   const full = course.enrolled >= course.maxStudents;
+  const queueCount = 0;
 
   return (
     <motion.div variants={itemVariants} style={{ animationDelay: `${index * 0.04}s` }}>
@@ -812,7 +904,7 @@ function CourseCard({ course, index, enrolled, queued, queueCount, conflict, onE
               {course.credits}学分
             </div>
           </div>
-          <div className="flex-shrink-0">
+          <div className="relative flex-shrink-0">
             <ProgressRing
               value={course.matchScore ?? 0}
               size={64}
@@ -828,7 +920,7 @@ function CourseCard({ course, index, enrolled, queued, queueCount, conflict, onE
             />
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
               <div
-                className="text-xs font-bold"
+                className="text-xs font-bold text-center"
                 style={{
                   color:
                     (course.matchScore ?? 0) >= 90
@@ -840,7 +932,7 @@ function CourseCard({ course, index, enrolled, queued, queueCount, conflict, onE
               >
                 AI
                 <br />
-                <span className="text-[10px]">{course.matchScore}%</span>
+                <span className="text-[10px]">{course.matchScore ?? 0}%</span>
               </div>
             </div>
           </div>
@@ -873,7 +965,7 @@ function CourseCard({ course, index, enrolled, queued, queueCount, conflict, onE
             <div
               className="h-full rounded-full transition-all duration-500"
               style={{
-                width: `${(course.enrolled / course.maxStudents) * 100}%`,
+                width: `${(course.enrolled / Math.max(1, course.maxStudents)) * 100}%`,
                 background: full
                   ? 'linear-gradient(90deg, #F5A623, #FF5A5F)'
                   : 'linear-gradient(90deg, #00D4AA, #0B3D91)',

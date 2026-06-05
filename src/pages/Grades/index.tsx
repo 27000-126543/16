@@ -1,3 +1,4 @@
+import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import {
   Award,
@@ -18,24 +19,76 @@ import GradientCard from '@/components/ui/GradientCard';
 import ProgressRing from '@/components/ui/ProgressRing';
 import TagChip from '@/components/ui/TagChip';
 import { cn } from '@/lib/utils';
-import { grades, academicStats } from '@/data/grades';
+import {
+  getMyGrades,
+  getStudentStats,
+  type GradeItem,
+  type GradeStats,
+  type StudentGradeStats,
+} from '@/api/grades';
 
-const radarData = [
-  { subject: '专业能力', value: 85, fullMark: 100 },
-  { subject: '通识教育', value: 72, fullMark: 100 },
-  { subject: '实践能力', value: 78, fullMark: 100 },
-  { subject: '创新能力', value: 65, fullMark: 100 },
-  { subject: '体育素质', value: 88, fullMark: 100 },
-];
+function gradeFromScore(score: number): string {
+  if (score >= 95) return 'A+';
+  if (score >= 90) return 'A';
+  if (score >= 85) return 'B+';
+  if (score >= 80) return 'B';
+  if (score >= 75) return 'C+';
+  if (score >= 70) return 'C';
+  if (score >= 60) return 'D';
+  return 'F';
+}
+
+function averageScoreFromGrades(list: GradeItem[]): number {
+  if (!list.length) return 0;
+  const sum = list.reduce((s, g) => s + g.score, 0);
+  return Math.round((sum / list.length) * 10) / 10;
+}
 
 export default function GradesPage() {
-  const gpa = 3.42;
-  const rank = 23;
-  const total = 128;
-  const failedCount = 2;
-  const rankPercent = Math.round(((total - rank + 1) / total) * 100);
+  const [gradesData, setGradesData] = useState<Record<string, GradeItem[]> | null>(null);
+  const [stats, setStats] = useState<GradeStats | null>(null);
+  const [studentStats, setStudentStats] = useState<StudentGradeStats | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const semesterGrades = grades;
+  useEffect(() => {
+    Promise.all([getMyGrades(), getStudentStats('u001')])
+      .then(([g, s]) => {
+        setGradesData(g.grades);
+        setStats(g.stats);
+        setStudentStats(s);
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const flatGrades = useMemo(() => {
+    if (!gradesData) return [];
+    return Object.values(gradesData).flat();
+  }, [gradesData]);
+
+  const gpa = stats?.totalGPA ?? 0;
+  const rank = studentStats?.majorRank ?? 0;
+  const total = studentStats?.totalStudents ?? 0;
+  const failedCount = stats?.failedCourses ?? 0;
+  const rankPercent = total ? Math.round(((total - rank + 1) / total) * 100) : 0;
+  const averageScore = averageScoreFromGrades(flatGrades);
+
+  const radarData = studentStats
+    ? [
+        { subject: '专业能力', value: studentStats.abilityRadar.professional, fullMark: 100 },
+        { subject: '通识教育', value: studentStats.abilityRadar.general, fullMark: 100 },
+        { subject: '实践能力', value: studentStats.abilityRadar.practice, fullMark: 100 },
+        { subject: '创新能力', value: studentStats.abilityRadar.innovation, fullMark: 100 },
+        { subject: '体育素质', value: studentStats.abilityRadar.sports, fullMark: 100 },
+      ]
+    : [];
+
+  if (loading) {
+    return (
+      <div className="relative z-10 flex items-center justify-center py-32">
+        <div className="w-10 h-10 border-3 border-brand-cyan/30 border-t-brand-cyan rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="relative z-10">
@@ -70,7 +123,7 @@ export default function GradesPage() {
             </div>
             <div className="flex items-end gap-2">
               <span className="text-5xl font-bold gradient-text font-mono tracking-tight">
-                {gpa}
+                {gpa.toFixed(2)}
               </span>
               <span className="text-sm text-white/40 mb-2">/ 4.0</span>
             </div>
@@ -96,7 +149,7 @@ export default function GradesPage() {
                 </div>
                 <span className="text-sm font-medium text-white/70">专业排名</span>
               </div>
-              <span className="text-xs text-white/40">前 {Math.round((rank / total) * 100)}%</span>
+              <span className="text-xs text-white/40">前 {total ? Math.round((rank / total) * 100) : 0}%</span>
             </div>
             <div className="flex items-center gap-4">
               <ProgressRing
@@ -130,17 +183,21 @@ export default function GradesPage() {
                 </div>
                 <span className="text-sm font-medium text-white/70">挂科记录</span>
               </div>
-              <TagChip variant="danger">需关注</TagChip>
+              {failedCount > 0 ? (
+                <TagChip variant="danger">需关注</TagChip>
+              ) : (
+                <TagChip variant="success">正常</TagChip>
+              )}
             </div>
             <div className="flex items-end gap-2">
-              <span className="text-5xl font-bold text-brand-red font-mono">
+              <span className="text-5xl font-bold font-mono" style={{ color: failedCount > 0 ? '#FF5A5F' : '#4CAF50' }}>
                 {failedCount}
               </span>
               <span className="text-sm text-white/40 mb-2">门课程</span>
             </div>
             <div className="mt-3 text-xs text-white/50 flex items-center gap-1">
               <BookOpen className="w-3 h-3" />
-              请及时关注补考通知
+              {failedCount > 0 ? '请及时关注补考通知' : '继续保持良好的学习状态'}
             </div>
           </GradientCard>
         </motion.div>
@@ -193,7 +250,7 @@ export default function GradesPage() {
         <GradientCard className="overflow-hidden">
           <div className="px-6 py-4 border-b border-white/5 flex items-center justify-between">
             <h2 className="text-base font-semibold text-white">学期成绩明细</h2>
-            <span className="text-xs text-white/40">共 {semesterGrades.length} 门课程</span>
+            <span className="text-xs text-white/40">共 {flatGrades.length} 门课程</span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -208,7 +265,7 @@ export default function GradesPage() {
                 </tr>
               </thead>
               <tbody>
-                {semesterGrades.map((g, idx) => (
+                {flatGrades.map((g, idx) => (
                   <motion.tr
                     key={g.id}
                     initial={{ opacity: 0, x: -10 }}
@@ -221,7 +278,7 @@ export default function GradesPage() {
                   >
                     <td className="px-6 py-3.5 text-sm text-white/90">{g.courseName}</td>
                     <td className="px-6 py-3.5 text-sm text-white/60 font-mono">
-                      {g.credits}
+                      {g.credit}
                     </td>
                     <td
                       className={cn(
@@ -240,7 +297,7 @@ export default function GradesPage() {
                             : 'bg-brand-cyan/15 text-brand-cyan border-brand-cyan/30 border'
                         )}
                       >
-                        {g.grade}
+                        {gradeFromScore(g.score)}
                       </span>
                     </td>
                     <td className="px-6 py-3.5 text-sm text-white/50">{g.semester}</td>
@@ -257,8 +314,8 @@ export default function GradesPage() {
             </table>
           </div>
           <div className="px-6 py-3 bg-white/[0.02] border-t border-white/5 text-xs text-white/40 flex items-center justify-between">
-            <span>已获得学分: {academicStats.earnedCredits} / {academicStats.totalCredits}</span>
-            <span>平均分: {academicStats.averageScore}</span>
+            <span>已获得学分: {stats?.earnedCredits ?? 0} / {stats?.totalCredits ?? 0}</span>
+            <span>平均分: {averageScore}</span>
           </div>
         </GradientCard>
       </motion.div>
