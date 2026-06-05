@@ -1,0 +1,50 @@
+import type { User } from '../types';
+
+export const users: User[] = [
+  {
+    id: 'u001',
+    name: '张小明',
+    role: 'student',
+    studentId: '2023001001',
+    department: '计算机科学与技术学院',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=zhangxiaoming',
+    phone: '13800138001',
+    email: 'zhangxm@university.edu.cn',
+  },
+  {
+    id: 'u002',
+    name: '李辅导员',
+    role: 'counselor',
+    department: '计算机科学与技术学院',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=lifudaoyuan',
+    phone: '13800138002',
+    email: 'lidy@university.edu.cn',
+  },
+  {
+    id: 'u003',
+    name: '王教务',
+    role: 'department',
+    department: '计算机科学与技术学院',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=wangjiaowu',
+    phone: '13800138003',
+    email: 'wangjw@university.edu.cn',
+  },
+  {
+    id: 'u004',
+    name: '赵主任',
+    role: 'academic',
+    department: '教务处',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=zhaozhuren',
+    phone: '13800138004',
+    email: 'zhaozr@university.edu.cn',
+  },
+  {
+    id: 'u005',
+    name: '钱校长',
+    role: 'leader',
+    department: '校领导办公室',
+    avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=qianxiaozhang',
+    phone: '13800138005',
+    email: 'qianxz@university.edu.cn',
+  },
+];
